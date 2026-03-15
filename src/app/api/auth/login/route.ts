@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from '@/lib/supabase'
-import bcrypt from 'bcryptjs'
+import { supabaseAdmin } from '@/lib/supabase'
 
 export async function POST(request: NextRequest) {
   try {
@@ -13,65 +12,64 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // 查询用户
-    const { data: users, error: queryError } = await supabase
+    const { data: authData, error: authError } = await supabaseAdmin.auth.signInWithPassword({
+      email,
+      password
+    })
+
+    if (authError) {
+      console.error('Auth 登录错误:', authError)
+      const errorMessage = authError.message === 'Invalid login credentials'
+        ? '账号或密码错误'
+        : authError.message
+      return NextResponse.json(
+        { error: errorMessage },
+        { status: 401 }
+      )
+    }
+
+    const userId = authData.user.id
+    const session = authData.session
+
+    // 关键修复：使用 .single() 获取单条数据
+    const { data: userData, error: queryError } = await supabaseAdmin
       .from('users')
       .select('*')
-      .eq('email', email)
-      .limit(1)
+      .eq('id', userId)
+      .single()
 
     if (queryError) {
+      console.error('查询用户信息错误:', queryError)
       return NextResponse.json(
-        { error: '查询失败' },
+        { error: '查询失败：' + queryError.message }, // 透传真实错误
         { status: 500 }
       )
     }
 
-    if (!users || users.length === 0) {
-      return NextResponse.json(
-        { error: '账号或密码错误' },
-        { status: 401 }
-      )
-    }
-
-    const user = users[0]
-
-    // 验证密码
-    const isValidPassword = await bcrypt.compare(password, user.password_hash)
-
-    if (!isValidPassword) {
-      return NextResponse.json(
-        { error: '账号或密码错误' },
-        { status: 401 }
-      )
-    }
-
-    // 检查用户状态
-    if (user.status === 'pending') {
+    if (userData.status === 'pending') {
       return NextResponse.json(
         { error: '账号正在审核中，请等待管理员批准' },
         { status: 403 }
       )
     }
 
-    if (user.status === 'rejected') {
+    if (userData.status === 'rejected') {
       return NextResponse.json(
         { error: '账号已被拒绝，请联系管理员' },
         { status: 403 }
       )
     }
 
-    // 登录成功，返回用户信息（不包含密码）
-    const { password_hash, ...userInfo } = user
-
     return NextResponse.json({
       message: '登录成功',
-      user: userInfo
+      session,
+      user: userData
     })
+
   } catch (error) {
     console.error('登录错误:', error)
     return NextResponse.json(
-      { error: '服务器错误' },
+      { error: '服务器异常：' + (error instanceof Error ? error.message : '未知错误') },
       { status: 500 }
     )
   }
